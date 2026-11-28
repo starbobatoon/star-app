@@ -1044,7 +1044,10 @@ export default function ComposePage() {
   // Public submissions must prove the submitter owns the email
   // address (server enforces this in POST /api/speeches). The
   // signed token arrives via the confirmation link
-  // (/compose?verify=<token>) and is kept in sessionStorage.
+  // (/compose?verify=<token>) and is kept in localStorage so it
+  // survives the email round trip: the confirmation link opens in a
+  // new tab, and sessionStorage is per-tab, so the tab holding the
+  // answers would never see the token (the Nov 28, 2026 loop bug).
   const VERIFICATION_STORAGE_KEY = "star-verified-email";
   const [verificationToken, setVerificationToken] = useState<string | null>(null);
   const [verifiedEmail, setVerifiedEmail] = useState<string | null>(null);
@@ -1066,7 +1069,7 @@ export default function ComposePage() {
     (async () => {
       // Restore a verification stored earlier in this session.
       try {
-        const raw = sessionStorage.getItem(VERIFICATION_STORAGE_KEY);
+        const raw = localStorage.getItem(VERIFICATION_STORAGE_KEY);
         if (raw) {
           const stored = JSON.parse(raw) as { email?: string; token?: string };
           if (!cancelled && stored.email && stored.token) {
@@ -1092,7 +1095,7 @@ export default function ComposePage() {
           setVerifyPending(false);
           setVerifyError(null);
           try {
-            sessionStorage.setItem(
+            localStorage.setItem(
               VERIFICATION_STORAGE_KEY,
               JSON.stringify({ email: data.email, token: tokenFromLink })
             );
@@ -1293,7 +1296,7 @@ export default function ComposePage() {
           setVerificationToken(null);
           setVerifiedEmail(null);
           try {
-            sessionStorage.removeItem(VERIFICATION_STORAGE_KEY);
+            localStorage.removeItem(VERIFICATION_STORAGE_KEY);
           } catch {
             // Ignore storage errors
           }

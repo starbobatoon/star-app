@@ -52,10 +52,17 @@ export async function POST(request: Request) {
     if (emailLimit) return emailLimit;
 
     const token = createVerificationToken(email);
+    // The confirmation link must return to the SAME site address the
+    // submitter is using right now (their draft answers and the
+    // verification token live in that origin's browser storage).
+    // Prefer the request Origin over the configured app URL: pointing
+    // the link at a different deployment address (e.g. the old
+    // star-app-weld alias) stranded users on a fresh, empty compose
+    // page and the submit gate never cleared (Nov 28, 2026).
     const appUrl =
-      process.env.NEXT_PUBLIC_APP_URL ??
       request.headers.get("origin") ??
-      "https://star-app-weld.vercel.app";
+      process.env.NEXT_PUBLIC_APP_URL ??
+      "https://star-app-nu.vercel.app";
     const verifyUrl = `${appUrl.replace(/\/$/, "")}/compose?verify=${encodeURIComponent(token)}`;
 
     const { error: sendError } = await resend.emails.send({
