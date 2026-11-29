@@ -113,6 +113,60 @@ async function createContact(
 }
 
 /**
+ * Extracts the existing contact's ID from a GHL duplicate-contact
+ * error body. When a location disallows duplicate contacts, the
+ * create call fails with HTTP 400 and names the matching contact in
+ * `meta.contactId` — that contact is the one we wanted to upsert.
+ */
+function duplicateContactId(errorText: string): string | null {
+  if (!errorText.includes("duplicated contacts")) return null;
+  const match = errorText.match(/"contactId"\s*:\s*"([^"]+)"/);
+  return match ? match[1] : null;
+}
+
+/**
+ * Creates-or-updates via GHL's native upsert endpoint, which matches
+ * on email/phone itself instead of erroring on duplicates.
+ */
+async function upsertViaApi(
+  params: UpsertByEmailParams,
+  headers: Record<string, string>
+): Promise<UpsertByEmailResult> {
+  const body: Record<string, unknown> = {
+    email: params.email,
+  };
+
+  if (params.locationId) body.locationId = params.locationId;
+  if (params.firstName) body.firstName = params.firstName;
+  if (params.lastName) body.lastName = params.lastName;
+  if (params.phone) body.phone = params.phone;
+  if (params.customFields && Object.keys(params.customFields).length > 0) {
+    body.customFields = params.customFields;
+  }
+
+  const res = await fetch(`${GHL_API_BASE}/contacts/upsert`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`GHL contact upsert failed (HTTP ${res.status}): ${text}`);
+  }
+
+  const result = await res.json();
+  const contactId = result.contact?.id ?? result.id;
+  if (!contactId) {
+    throw new Error(
+      `GHL contact upsert returned no ID. Response: ${JSON.stringify(result)}`
+    );
+  }
+
+  return { contactId, created: result.new === true };
+}
+
+/**
  * Updates an existing GHL contact with the given fields and custom fields.
  */
 async function updateContact(
@@ -174,7 +228,29 @@ export async function upsertByEmail(
     return { contactId: existing.id, created: false };
   }
 
-  // Create new contact
-  const contactId = await createContact(params, headers);
-  return { contactId, created: true };
+  // No match found by search. Use GHL's native upsert endpoint,
+  // which matches on email itself: the search above can miss an
+  // existing contact, and a plain create then fails on locations
+  // that disallow duplicates (seen live Nov 28, 2026 — the sync for
+  // an already-known email failed with "This location does not
+  // allow duplicated contacts" and no contact was recorded).
+  try {
+    return await upsertViaApi(params, headers);
+  } catch {
+    // Fall through to create + duplicate recovery below.
+  }
+
+  try {
+    const contactId = await createContact(params, headers);
+    return { contactId, created: true };
+  } catch (err) {
+    // Last resort: if the create failed because the contact already
+    // exists, adopt the existing contact GHL named in the error and
+    // update it — that is the upsert the caller asked for.
+    const msg = err instanceof Error ? err.message : String(err);
+    const existingId = duplicateContactId(msg);
+    if (!existingId) throw err;
+    await updateContact(existingId, params, headers);
+    return { contactId: existingId, created: false };
+  }
 }

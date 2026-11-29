@@ -1177,8 +1177,23 @@ export default function ComposePage() {
   const saveDraft = useCallback(() => {
     if (!contact.email) return;
     try {
+      const key = `${STORAGE_KEY_PREFIX}${contact.email}`;
+      // Never overwrite a draft that holds answers with an empty
+      // answer state. A freshly opened tab (e.g. the one the email
+      // confirmation link lands in) mounts with no answers yet, and
+      // its autosave would otherwise erase the answers the user
+      // typed in the original tab before they are restored.
+      if (Object.keys(answers).length === 0) {
+        const existingRaw = localStorage.getItem(key);
+        if (existingRaw) {
+          const existing = JSON.parse(existingRaw) as DraftData;
+          if (existing.answers && Object.keys(existing.answers).length > 0) {
+            return;
+          }
+        }
+      }
       const draft: DraftData = { contact, answers, currentStep: step };
-      localStorage.setItem(`${STORAGE_KEY_PREFIX}${contact.email}`, JSON.stringify(draft));
+      localStorage.setItem(key, JSON.stringify(draft));
     } catch {
       // Silent fail
     }
@@ -1208,6 +1223,44 @@ export default function ComposePage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contact.email]);
+
+  // Resume after email confirmation: the confirmation link opens a
+  // new tab, where the draft answers sit in localStorage but were
+  // only applied on the Begin click — and a fresh tab's autosave
+  // could erase them first (Nov 28, 2026 test: answers did not
+  // restore in the confirmation tab). Once the email is verified
+  // and the questions are loaded, apply the saved answers directly
+  // and, if the draft is complete, go straight to Review.
+  const resumeAppliedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!verifiedEmail || questionsLoading || questions.length === 0) return;
+    if (resumeAppliedRef.current === verifiedEmail) return;
+    resumeAppliedRef.current = verifiedEmail;
+    try {
+      const raw = localStorage.getItem(
+        `${STORAGE_KEY_PREFIX}${verifiedEmail}`
+      );
+      if (!raw) return;
+      const draft: DraftData = JSON.parse(raw);
+      if (!draft.answers || Object.keys(draft.answers).length === 0) return;
+      setContact((prev) => ({
+        ...prev,
+        firstName: draft.contact.firstName || prev.firstName,
+        lastName: draft.contact.lastName || prev.lastName,
+        phone: draft.contact.phone || prev.phone,
+        email: verifiedEmail,
+      }));
+      setAnswers((prev) => ({ ...draft.answers, ...prev }));
+      const allAnswered = questions.every(
+        (q) => (draft.answers[q.id] || "").trim().length > 0
+      );
+      if (allAnswered) {
+        setStep(questions.length + 1);
+      }
+    } catch {
+      // Corrupt draft — ignore; the user can still answer manually.
+    }
+  }, [verifiedEmail, questions, questionsLoading]);
 
   useEffect(() => {
     if (autoSaveTimerRef.current) clearInterval(autoSaveTimerRef.current);
